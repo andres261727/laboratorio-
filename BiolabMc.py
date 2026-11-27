@@ -3,17 +3,17 @@ BiolabMc - Portal web del laboratorio clínico (Versión Completa Final)
 ====================================================================
 Un solo archivo (Flask + SQLite). Incluye:
 
-  * Dos formularios separados en Gestión de Usuarios:
-      1. Crear usuario Paciente y generar/asignar contraseña por DNI.
-      2. Crear usuario Admin / Personal (eligiendo rol Administrador o Trabajador/Staff
+- Dos formularios separados en Gestión de Usuarios:
+  1. Crear usuario Paciente y generar/asignar contraseña por DNI.
+  2. Crear usuario Admin / Personal (eligiendo rol Administrador o Trabajador/Staff
          y marcando qué roles/permisos darle).
-  * En cada paciente de la lista: ver/verificar su código de sede y darle visto bueno (✓),
+- En cada paciente de la lista: ver/verificar su código de sede y darle visto bueno (✓),
     botón "Subir resultado" (PDF directo) y "Eliminar".
-  * Usuario inicial 'admin' con contraseña 'admin123' y acceso total a todo.
-  * Debajo del logo: "Tu salud es nuestra prioridad" con ícono de corazón y pulso cardíaco.
-  * Método de pago Yape mostrado únicamente en Métodos de pago al finalizar en el carrito/pedido,
+- Usuario inicial 'admin' con contraseña 'admin123' y acceso total a todo.
+- Debajo del logo: "Tu salud es nuestra prioridad" con ícono de corazón y pulso cardíaco.
+- Método de pago Yape mostrado únicamente en Métodos de pago al finalizar en el carrito/pedido,
     con subida de captura de pago, y código único al elegir pagar en sede.
-  * Cinta inferior con comentarios de pacientes y botón cerrar, especialidades (Ginecología,
+- Cinta inferior con comentarios de pacientes y botón cerrar, especialidades (Ginecología,
     Pediatría, Medicina General), sede única en Av. El Triunfo 478, Villa María del Triunfo
     con enlace directo a Google Maps, y Asistente IA.
 """
@@ -1913,11 +1913,14 @@ a{color:var(--p)}
 
 header.nav{background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30;box-shadow:0 3px 16px rgba(7,45,84,.07)}
 header.nav .wrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 20px}
-.logo{display:flex;align-items:center;gap:10px;text-decoration:none}
+.logo{display:flex;align-items:center;gap:11px;text-decoration:none}
+.logo-brand-block{display:flex;flex-direction:column;align-items:center;line-height:1}
+.logo-top-row{display:flex;align-items:center;gap:8px}
 .logo-txt{display:flex;flex-direction:column;line-height:1}
-.logo-main{font-size:1.65rem;font-weight:900;letter-spacing:-.5px;color:var(--p)}
-.logo-main span{color:var(--p2)}
-.logo-motto{display:inline-flex;align-items:center;gap:5px;margin-top:3px;font-size:.76rem;font-style:italic;font-weight:700;color:#14387a}
+.logo-main{font-size:1.72rem;font-weight:900;letter-spacing:-.5px;color:#0e74bc}
+.logo-main .mc-part{color:#16366d}
+.logo-sub{font-size:.58rem;font-weight:700;letter-spacing:.26em;color:#1b365d;margin-top:3px;text-transform:uppercase}
+.logo-motto{display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-size:.82rem;font-style:italic;font-weight:700;color:#1b3878;font-family:Georgia,'Times New Roman',serif}
 .main-links{display:flex;gap:13px;align-items:center;margin-left:12px;flex-wrap:wrap}
 .main-links a{text-decoration:none;color:var(--p2);font-weight:700;font-size:.91rem;padding:6px 4px;border-bottom:2px solid transparent;transition:.15s}
 .main-links a:hover{color:var(--p);border-bottom-color:var(--p)}
@@ -2046,20 +2049,39 @@ footer{background:var(--p-dark);color:#d7e8f5;padding:38px 0;margin-top:46px;bor
 
 <header class="nav"><div class="wrap">
   <a class="logo" href="{{ url_for('index') }}">
-    <svg width="38" height="38" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <path d="M12 8C6 20 8 38 24 56C22 40 20 26 12 8Z" fill="#008dc9"/>
-      <path d="M52 8C58 20 56 38 40 56C42 40 44 26 52 8Z" fill="#072d54"/>
-      <circle cx="32" cy="34" r="2.5" fill="#008dc9"/><circle cx="24" cy="28" r="2" fill="#072d54"/><circle cx="40" cy="28" r="2" fill="#008dc9"/>
-      <path d="M24 28L32 34L40 28" stroke="#008dc9" stroke-width="1.5"/>
-      <text x="32" y="21" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="900" font-size="13" fill="#072d54">BM</text>
-    </svg>
-    <div class="logo-txt">
-      <div class="logo-main">{{ S.nombre_lab[:-2] if S.nombre_lab|length > 2 else S.nombre_lab }}<span>{{ S.nombre_lab[-2:] if S.nombre_lab|length > 2 else '' }}</span></div>
+    <div class="logo-brand-block">
+      <div class="logo-top-row">
+        <svg width="46" height="46" viewBox="0 0 76 76" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="bmLeafLeft" x1="10" y1="18" x2="36" y2="66" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#2bb3f3"/>
+              <stop offset="100%" stop-color="#0b6db5"/>
+            </linearGradient>
+            <linearGradient id="bmLeafRight" x1="66" y1="18" x2="40" y2="66" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#1e4488"/>
+              <stop offset="100%" stop-color="#0c224c"/>
+            </linearGradient>
+          </defs>
+          <text x="27" y="20" text-anchor="middle" font-family="'Segoe UI',system-ui,sans-serif" font-weight="900" font-size="16" fill="#173873">BM</text>
+          <path d="M13 18C10 35 16 52 38 66C29 48 25 32 13 18Z" fill="url(#bmLeafLeft)"/>
+          <path d="M63 18C66 35 60 52 38 66C47 48 51 32 63 18Z" fill="url(#bmLeafRight)"/>
+        </svg>
+        <div class="logo-txt">
+          <div class="logo-main">Biolab<span class="mc-part">Mc</span></div>
+          <div class="logo-sub">LABORATORIO CLÍNICO</div>
+        </div>
+      </div>
       <div class="logo-motto">
         <span>Tu salud es nuestra prioridad</span>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 21.35L10.55 20.03C5.4 15.36 2 12.28 2 8.5C2 5.42 4.42 3 7.5 3C9.24 3 10.91 3.81 12 5.09C13.09 3.81 14.76 3 16.5 3C19.58 3 22 5.42 22 8.5C22 12.28 18.6 15.36 13.45 20.04L12 21.35Z" fill="#0f74c9"/>
-          <path d="M5.5 12.5H9L10.6 9.5L13.2 15L15 12.5H18.5" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <svg width="18" height="16" viewBox="0 0 28 24" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="bmHeartGrad" x1="2" y1="2" x2="26" y2="22" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#2396e6"/>
+              <stop offset="100%" stop-color="#0d5ca8"/>
+            </linearGradient>
+          </defs>
+          <path d="M14 22.4L12.1 20.7C5.4 14.6 1 10.6 1 5.8C1 2.5 3.6 0 6.9 0C8.8 0 10.6 0.9 11.8 2.3L14 4.8L16.2 2.3C17.4 0.9 19.2 0 21.1 0C24.4 0 27 2.5 27 5.8C27 10.6 22.6 14.6 15.9 20.7L14 22.4Z" fill="url(#bmHeartGrad)"/>
+          <path d="M5 12H9.6L11.6 7.5L14.6 15.8L17.2 11.5H23" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </div>
     </div>
