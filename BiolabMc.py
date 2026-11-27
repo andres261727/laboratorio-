@@ -10,7 +10,7 @@ Un solo archivo (Flask + SQLite). Incluye:
 - En cada paciente de la lista: ver/verificar su código de sede y darle visto bueno (✓),
     botón "Subir resultado" (PDF directo) y "Eliminar".
 - Usuario inicial 'admin' con contraseña 'admin123' y acceso total a todo.
-- Debajo del logo: "Tu salud es nuestra prioridad" con ícono de corazón y pulso cardíaco.
+- Logo con la imagen original sin modificar ("Tu salud es nuestra prioridad").
 - Método de pago Yape mostrado únicamente en Métodos de pago al finalizar en el carrito/pedido,
     con subida de captura de pago, y código único al elegir pagar en sede.
 - Cinta inferior con comentarios de pacientes y botón cerrar, especialidades (Ginecología,
@@ -42,6 +42,7 @@ INSTANCE = os.path.join(BASE_DIR, "instance")
 RESULT_DIR = os.path.join(INSTANCE, "resultados")
 VOUCHER_DIR = os.path.join(INSTANCE, "comprobantes")
 DB_PATH = os.path.join(INSTANCE, "biolabmc.db")
+LOGO_FILENAME = "logo-biolabmc.jpg"
 os.makedirs(RESULT_DIR, exist_ok=True)
 os.makedirs(VOUCHER_DIR, exist_ok=True)
 
@@ -779,6 +780,18 @@ def inyectar():
 
 app.jinja_env.filters["money"] = dinero
 app.jinja_env.filters["urlencode"] = lambda v: urllib.parse.quote(str(v or ""))
+
+
+@app.route(f"/{LOGO_FILENAME}")
+def logo_imagen_original():
+    for cand in (
+        os.path.join(BASE_DIR, LOGO_FILENAME),
+        os.path.join(BASE_DIR, "static", LOGO_FILENAME),
+        os.path.join(INSTANCE, LOGO_FILENAME),
+    ):
+        if os.path.isfile(cand):
+            return send_from_directory(os.path.dirname(cand), os.path.basename(cand))
+    abort(404)
 
 
 # --------------------------------------------------------------------------
@@ -1913,14 +1926,8 @@ a{color:var(--p)}
 
 header.nav{background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30;box-shadow:0 3px 16px rgba(7,45,84,.07)}
 header.nav .wrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 20px}
-.logo{display:flex;align-items:center;gap:11px;text-decoration:none}
-.logo-brand-block{display:flex;flex-direction:column;align-items:center;line-height:1}
-.logo-top-row{display:flex;align-items:center;gap:8px}
-.logo-txt{display:flex;flex-direction:column;line-height:1}
-.logo-main{font-size:1.72rem;font-weight:900;letter-spacing:-.5px;color:#0e74bc}
-.logo-main .mc-part{color:#16366d}
-.logo-sub{font-size:.58rem;font-weight:700;letter-spacing:.26em;color:#1b365d;margin-top:3px;text-transform:uppercase}
-.logo-motto{display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-size:.82rem;font-style:italic;font-weight:700;color:#1b3878;font-family:Georgia,'Times New Roman',serif}
+.logo{display:flex;align-items:center;text-decoration:none}
+.logo-img{height:58px;width:auto;max-width:290px;object-fit:contain;display:block;border-radius:6px}
 .main-links{display:flex;gap:13px;align-items:center;margin-left:12px;flex-wrap:wrap}
 .main-links a{text-decoration:none;color:var(--p2);font-weight:700;font-size:.91rem;padding:6px 4px;border-bottom:2px solid transparent;transition:.15s}
 .main-links a:hover{color:var(--p);border-bottom-color:var(--p)}
@@ -2049,42 +2056,7 @@ footer{background:var(--p-dark);color:#d7e8f5;padding:38px 0;margin-top:46px;bor
 
 <header class="nav"><div class="wrap">
   <a class="logo" href="{{ url_for('index') }}">
-    <div class="logo-brand-block">
-      <div class="logo-top-row">
-        <svg width="46" height="46" viewBox="0 0 76 76" fill="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="bmLeafLeft" x1="10" y1="18" x2="36" y2="66" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#2bb3f3"/>
-              <stop offset="100%" stop-color="#0b6db5"/>
-            </linearGradient>
-            <linearGradient id="bmLeafRight" x1="66" y1="18" x2="40" y2="66" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#1e4488"/>
-              <stop offset="100%" stop-color="#0c224c"/>
-            </linearGradient>
-          </defs>
-          <text x="27" y="20" text-anchor="middle" font-family="'Segoe UI',system-ui,sans-serif" font-weight="900" font-size="16" fill="#173873">BM</text>
-          <path d="M13 18C10 35 16 52 38 66C29 48 25 32 13 18Z" fill="url(#bmLeafLeft)"/>
-          <path d="M63 18C66 35 60 52 38 66C47 48 51 32 63 18Z" fill="url(#bmLeafRight)"/>
-        </svg>
-        <div class="logo-txt">
-          <div class="logo-main">Biolab<span class="mc-part">Mc</span></div>
-          <div class="logo-sub">LABORATORIO CLÍNICO</div>
-        </div>
-      </div>
-      <div class="logo-motto">
-        <span>Tu salud es nuestra prioridad</span>
-        <svg width="18" height="16" viewBox="0 0 28 24" fill="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="bmHeartGrad" x1="2" y1="2" x2="26" y2="22" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#2396e6"/>
-              <stop offset="100%" stop-color="#0d5ca8"/>
-            </linearGradient>
-          </defs>
-          <path d="M14 22.4L12.1 20.7C5.4 14.6 1 10.6 1 5.8C1 2.5 3.6 0 6.9 0C8.8 0 10.6 0.9 11.8 2.3L14 4.8L16.2 2.3C17.4 0.9 19.2 0 21.1 0C24.4 0 27 2.5 27 5.8C27 10.6 22.6 14.6 15.9 20.7L14 22.4Z" fill="url(#bmHeartGrad)"/>
-          <path d="M5 12H9.6L11.6 7.5L14.6 15.8L17.2 11.5H23" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </div>
-    </div>
+    <img src="/logo-biolabmc.jpg" alt="{{ S.nombre_lab }} · Tu salud es nuestra prioridad" class="logo-img">
   </a>
 
   <div class="main-links">
