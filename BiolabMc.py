@@ -15,7 +15,7 @@ Un solo archivo (Flask + SQLite). Incluye:
     con subida de captura de pago, y código único al elegir pagar en sede.
 - Cinta inferior con comentarios de pacientes y botón cerrar, especialidades (Ginecología,
     Pediatría, Medicina General), sede única en Av. El Triunfo 478, Villa María del Triunfo
-    con enlace directo a Google Maps, y Asistente IA.
+    con enlace directo a Google Maps, y Asistente IA multi-motor con guía hasta la cita.
 """
 import json
 import os
@@ -795,11 +795,187 @@ def logo_imagen_original():
 
 
 # --------------------------------------------------------------------------
-# Asistente IA del Chat
+# Asistente IA Multi-Motor con Flujo Guiado hasta la Cita
 # --------------------------------------------------------------------------
-def responder_chat_ia(mensaje):
+def _construir_contexto_lab(s, pruebas, combos, medicos, desc, desc_ref, cel, yape_num, dir_sede):
+    catalogo_txt = "\n".join(
+        f"- {p['nombre']} [{p['categoria']}]: S/ {p['precio']:.2f}. Preparación: {p['preparacion'] or p['indicaciones'] or 'Consultar'}"
+        for p in pruebas
+    )
+    combos_txt = "\n".join(
+        f"- Perfil {c['titulo']}: S/ {c['precio']:.2f} ({c['descripcion']})"
+        for c in combos
+    )
+    medicos_txt = "\n".join(
+        f"- {m['nombre']} ({m['especialidad']}): {m['horario']}"
+        for m in medicos
+    )
+    return (
+        f"Eres el Asistente Virtual de {s['nombre_lab']} (Laboratorio Clínico y Especialidades). "
+        f"Responde siempre en español con claridad, empatía y precisión.\n"
+        f"Reglas clínicas y de flujo:\n"
+        f"1. Si preguntan qué servicios ofrecen, qué análisis/exámenes hay o precios, enumera claramente los servicios y precios disponibles.\n"
+        f"2. Si el usuario menciona síntomas, un examen o quiere agendar, orienta de forma clara (sin dar diagnósticos médicos definitivos) y guía paso a paso hasta agendar su cita en 'Pedir / Agendar' (/cita/nueva), mencionando fecha/hora, sede o domicilio, descuentos ({desc:g}% web / {desc_ref:g}% referido válido) y métodos de pago (Yape al {yape_num} con captura o pago en sede con código único).\n"
+        f"3. Sede única: {dir_sede} | Horario: {s['horario_texto']} | Celular: {cel}.\n"
+        f"Médicos y especialidades:\n{medicos_txt}\n"
+        f"Perfiles:\n{combos_txt or 'Ninguno'}\n"
+        f"Servicios y análisis:\n{catalogo_txt}\n"
+    )
+
+
+def _llamar_gemini(contexto, mensaje, historial):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return ""
+    hist_txt = "\n".join(
+        f"{'Paciente' if h.get('role') == 'user' else 'Asistente'}: {str(h.get('text', ''))[:260]}"
+        for h in (historial or [])[-6:]
+    )
+    prompt = f"{contexto}\n\nConversación reciente:\n{hist_txt}\n\nPaciente: {mensaje}\nAsistente:"
+    for modelo in ("gemini-2.5-flash", "gemini-2.0-flash"):
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent?key={api_key}"
+            payload = json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.35, "maxOutputTokens": 450}
+            }).encode("utf-8")
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                txt = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if txt:
+                    return txt
+        except Exception:
+            continue
+    return ""
+
+
+def _llamar_groq(contexto, mensaje, historial):
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if not groq_key:
+        return ""
+    msgs = [{"role": "system", "content": contexto}]
+    for h in (historial or [])[-6:]:
+        role = "user" if h.get("role") == "user" else "assistant"
+        msgs.append({"role": role, "content": str(h.get("text", ""))[:300]})
+    msgs.append({"role": "user", "content": mensaje})
+    try:
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/chat/completions",
+            data=json.dumps({
+                "model": "llama-3.3-70b-versatile",
+                "messages": msgs,
+                "temperature": 0.35,
+                "max_tokens": 450,
+            }).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {groq_key}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            txt = data["choices"][0]["message"]["content"].strip()
+            if txt:
+                return txt
+    except Exception:
+        pass
+    return ""
+
+
+def _motor_local_inteligente(mensaje, s, pruebas, combos, medicos, desc, desc_ref, cel, yape_num, dir_sede):
+    msg_low = re.sub(r"\s+", " ", (mensaje or "").lower().strip())
+
+    # 1. Preguntas generales sobre qué servicios ofrece el laboratorio
+    if any(re.search(pat, msg_low) for pat in (
+        r"\b(que|qué)\s+(servicios|analisis|análisis|examenes|exámenes|atienden|hacen|ofrecen|tienen)\b",
+        r"\b(servicios|analisis|análisis|examenes|exámenes)\s+(disponibles|ofrecen|tienen)\b",
+        r"\b(lista|catalogo|catálogo|precios|tarifario)\b",
+    )):
+        lineas = [f"• {p['nombre']} ({p['categoria']}): S/ {p['precio']:.2f}" for p in pruebas[:8]]
+        if combos:
+            lineas.append(f"• Perfiles / Chequeos desde S/ {min(c['precio'] for c in combos):.2f}")
+        lineas.append("• Atención en sede o a domicilio.")
+        return (
+            f"En {s['nombre_lab']} ofrecemos:\n"
+            + "\n".join(lineas)
+            + f"\n\n¿Te interesa algún examen o especialidad en particular? Te ayudo a ver su preparación y a agendar tu cita."
+        ), False
+
+    # 2. Especialidades y médicos
+    if any(w in msg_low for w in ("medico", "médico", "doctora", "doctor", "especialidad", "ginecolog", "pediatr", "medicina general")):
+        lista_m = "\n".join(f"• {m['nombre']} — {m['especialidad']} ({m['horario']})" for m in medicos)
+        return (
+            f"Contamos con Ginecología, Pediatría, Medicina General y Análisis Clínicos en {dir_sede}:\n"
+            f"{lista_m}\n\nSi deseas reservar con un médico o análisis, puedes ir a «Pedir / Agendar» y elegir fecha y hora."
+        ), False
+
+    # 3. Cómo llegar al agendamiento / cita paso a paso
+    if any(w in msg_low for w in ("cita", "agendar", "reservar", "pedir", "turno", "como me atiendo", "cómo me atiendo", "paso a paso")):
+        return (
+            f"Para agendar tu cita en {s['nombre_lab']} sigue estos pasos:\n"
+            f"1. Entra a «Pedir / Agendar» (o agrega tus servicios al carrito).\n"
+            f"2. Elige sede ({dir_sede}) o a domicilio, selecciona fecha, hora y médico/análisis.\n"
+            f"3. Aplica tu {desc:g}% de descuento web (y {desc_ref:g}% por referido si tienes DNI de un paciente atendido).\n"
+            f"4. Al finalizar elige pagar con Yape (al {yape_num} subiendo captura) o pagar en sede (recibirás un código único)."
+        ), False
+
+    # 4. Pagos, Yape o código en sede
+    if any(w in msg_low for w in ("pago", "pagar", "codigo", "código", "sede", "captura", "yape", "celular", "numero", "número", "asesor", "whatsapp", "wsp", "contacto")):
+        return (
+            f"📱 Contacto {s['nombre_lab']}: {cel}\n"
+            f"Al finalizar tu pedido puedes elegir:\n"
+            f"• Pagar con Yape al {yape_num} y subir tu captura para validación.\n"
+            f"• Pagar en sede en {dir_sede}, donde recibirás un código único para verificar y pagar el monto.\n"
+            f"Validaremos tu pago y nuestro laboratorio se comunicará contigo."
+        ), True
+
+    # 5. Referidos y descuentos
+    if any(w in msg_low for w in ("referido", "referir", "recomendo", "recomendó", "descuento", "promo", "promocion", "promoción")):
+        return (
+            f"🎁 Al pedir tu cita puedes ingresar el DNI de un paciente ya atendido para obtener {desc_ref:g}% de descuento por referido, sumado al {desc:g}% de descuento web."
+        ), False
+
+    # 6. Ubicación y horarios
+    if any(w in msg_low for w in ("ubicacion", "ubicación", "direccion", "dirección", "triunfo", "maps", "donde queda", "dónde queda", "horario", "hora", "atienden")):
+        return (
+            f"📍 Sede única: {dir_sede}\n"
+            f"🕒 Horario: {s['horario_texto']}\n"
+            f"Puedes abrir el enlace de Google Maps desde la web o agendar directamente tu turno."
+        ), False
+
+    # 7. Resultados PDF y contraseña
+    if any(w in msg_low for w in ("clave", "contraseña", "password", "cuenta", "resultados", "pdf", "descargar", "informe")):
+        return (
+            "Para descargar tus resultados en PDF entra a «Resultados» con tu DNI y la contraseña generada o asignada a tu cuenta."
+        ), False
+
+    # 8. Búsqueda de un servicio/análisis/síntoma específico
+    palabras = [w for w in re.findall(r"[a-záéíóúñ]{3,}", msg_low)
+                if w not in ("cuanto", "cuánto", "cuesta", "vale", "precio", "examen", "prueba", "analisis", "análisis",
+                            "para", "quiero", "hacerme", "saber", "necesito", "ayuno", "requisitos", "ofrece", "servicio",
+                            "servicios", "tiene", "tienen", "como", "cómo", "me", "una", "uno", "los", "las", "del", "por")]
+    encontradas = [p for p in pruebas if any(w in f"{p['nombre']} {p['categoria']} {p['indicaciones']}".lower() for w in palabras)]
+    if encontradas:
+        detalles = []
+        for p in encontradas[:4]:
+            prep = p["preparacion"] or p["indicaciones"] or "Consultar preparación"
+            detalles.append(f"• {p['nombre']}: S/ {p['precio']:.2f} ({prep})")
+        return (
+            "Encontré estas opciones para tu consulta:\n"
+            + "\n".join(detalles)
+            + "\n\n¿Deseas agendarlo? Entra a «Pedir / Agendar» para elegir fecha, hora y método de pago."
+        ), False
+
+    return (
+        f"Puedo orientarte sobre nuestros servicios en {s['nombre_lab']} (Análisis Clínicos, Ginecología, Pediatría y Medicina General), precios, preparación, ubicación en {dir_sede} o cómo agendar tu cita. ¿Qué necesitas consultar?",
+        False
+    )
+
+
+def responder_chat_ia(mensaje, historial=None):
     s = ajustes()
-    pruebas = q("SELECT nombre, categoria, precio, indicaciones FROM pruebas WHERE activo=1 ORDER BY nombre")
+    pruebas = q("SELECT nombre, categoria, precio, indicaciones, preparacion FROM pruebas WHERE activo=1 ORDER BY nombre")
     combos = combos_vigentes()
     medicos = medicos_activos()
     desc = descuento_actual()
@@ -807,81 +983,21 @@ def responder_chat_ia(mensaje):
     cel = s.get("celular_contacto") or s.get("yape_numero") or "949219125"
     yape_num = s.get("yape_numero") or cel
     dir_sede = s.get("direccion_sede") or DIRECCION_DEFECTO
-    msg_low = mensaje.lower().strip()
 
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if api_key:
-        catalogo_txt = "\n".join(
-            f"- {p['nombre']} ({p['categoria']}): S/ {p['precio']:.2f}. Indicaciones: {p['indicaciones'] or 'Sin preparación especial'}"
-            for p in pruebas
-        )
-        medicos_txt = "\n".join(
-            f"- {m['nombre']} ({m['especialidad']}): {m['horario']}"
-            for m in medicos
-        ) or "Ginecología, Pediatría y Medicina General."
-        contexto = (
-            f"Eres el Asistente Virtual de {s['nombre_lab']} (Laboratorio Clínico). "
-            f"Responde con rigor profesional, cordialidad y claridad en español. "
-            f"No diagnostiques enfermedades; orienta sobre exámenes, especialidades (Ginecología, Pediatría, Medicina General), precios y preparación.\n"
-            f"Única sede: {dir_sede}.\n"
-            f"Horario: {s['horario_texto']}.\n"
-            f"Celular de contacto: {cel}. Al finalizar el pedido en métodos de pago está disponible Yape {yape_num} o pagar en sede con código único.\n"
-            f"Descuento web: {desc:g}%. Descuento por referido válido al pedir: {desc_ref:g}%.\n"
-            f"Médicos:\n{medicos_txt}\n"
-            f"Catálogo:\n{catalogo_txt}\n"
-        )
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-            payload = json.dumps({
-                "contents": [{"parts": [{"text": f"{contexto}\n\nPregunta del paciente: {mensaje}"}]}],
-                "generationConfig": {"temperature": 0.4, "maxOutputTokens": 350}
-            }).encode("utf-8")
-            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                txt = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                if txt:
-                    return txt, False
-        except Exception:
-            pass
+    msg_low = re.sub(r"\s+", " ", (mensaje or "").lower().strip())
+    mostrar_asesor = any(w in msg_low for w in ("pago", "pagar", "captura", "celular", "numero", "número", "asesor", "whatsapp", "wsp", "contacto"))
 
-    if any(w in msg_low for w in ("medico", "médico", "doctora", "doctor", "especialidad", "ginecolog", "pediatr", "medicina general")):
-        lista_m = "\n".join(f"• {m['nombre']} — {m['especialidad']} ({m['horario']})" for m in medicos)
-        return f"Especialidades en {s['nombre_lab']}: Ginecología, Pediatría y Medicina General.\n{lista_m}", False
+    contexto = _construir_contexto_lab(s, pruebas, combos, medicos, desc, desc_ref, cel, yape_num, dir_sede)
 
-    if any(w in msg_low for w in ("pago", "pagar", "codigo", "código", "sede", "captura", "celular", "numero", "número", "asesor", "whatsapp", "wsp", "contacto")):
-        return (
-            f"📱 Celular de contacto {s['nombre_lab']}: {cel}\n"
-            f"Al finalizar tu pedido puedes elegir pagar en sede (recibirás un código único para presentar y validar el monto en el laboratorio) o pagar con Yape al {yape_num} subiendo tu captura.",
-            True
-        )
+    txt_gemini = _llamar_gemini(contexto, mensaje, historial)
+    if txt_gemini:
+        return txt_gemini, mostrar_asesor
 
-    if any(w in msg_low for w in ("referido", "referir", "recomendo", "recomendó", "descuento")):
-        return (
-            f"🎁 Al pedir y agendar tu cita puedes ingresar el DNI de un paciente atendido para obtener {desc_ref:g}% de descuento por referido, además de tu {desc:g}% de descuento web.",
-            False
-        )
+    txt_groq = _llamar_groq(contexto, mensaje, historial)
+    if txt_groq:
+        return txt_groq, mostrar_asesor
 
-    if any(w in msg_low for w in ("ubicacion", "ubicación", "direccion", "dirección", "triunfo", "maps", "horario", "hora")):
-        return f"📍 Sede única: {dir_sede}\n🕒 Horario: {s['horario_texto']}", False
-
-    if any(w in msg_low for w in ("clave", "contraseña", "password", "cuenta", "resultados", "pdf", "descargar")):
-        return (
-            "Para ver y descargar tus informes PDF ingresa en «Resultados» con tu DNI y la contraseña generada o asignada a tu cuenta.",
-            False
-        )
-
-    palabras = [w for w in re.findall(r"[a-záéíóúñ]{3,}", msg_low)
-                if w not in ("cuanto", "cuánto", "cuesta", "vale", "precio", "examen", "prueba", "analisis", "análisis", "para", "quiero", "hacerme", "saber", "necesito", "ayuno", "requisitos")]
-    encontradas = [p for p in pruebas if any(w in f"{p['nombre']} {p['categoria']}".lower() for w in palabras)]
-    if encontradas:
-        detalles = [f"• {p['nombre']}: S/ {p['precio']:.2f}" + (f" — {p['indicaciones']}" if p['indicaciones'] else "") for p in encontradas[:5]]
-        return "Servicios disponibles:\n" + "\n".join(detalles), False
-
-    return (
-        "No ubiqué ese servicio con ese término. Puedes revisarlo en «Servicios» o escribirnos/llamar al celular de contacto.",
-        True
-    )
+    return _motor_local_inteligente(mensaje, s, pruebas, combos, medicos, desc, desc_ref, cel, yape_num, dir_sede)
 
 
 # --------------------------------------------------------------------------
@@ -991,10 +1107,12 @@ def sedes_page():
 def api_chat():
     data = request.get_json(silent=True) or {}
     mensaje = str(data.get("mensaje", "")).strip()[:500]
+    historial_raw = data.get("historial")
+    historial = historial_raw if isinstance(historial_raw, list) else []
     if not mensaje:
-        return jsonify({"respuesta": "Escribe tu consulta y con gusto te ayudo.", "mostrar_asesor": False})
-    respuesta, mostrar_asesor = responder_chat_ia(mensaje)
-    return jsonify({"respuesta": respuesta, "mostrar_asesor": mostrar_asesor})
+        return jsonify({"respuesta": "Escribe tu consulta y con gusto te ayudo.", "mostrar_asesor": False, "mostrar_cita": True})
+    respuesta, mostrar_asesor = responder_chat_ia(mensaje, historial)
+    return jsonify({"respuesta": respuesta, "mostrar_asesor": mostrar_asesor, "mostrar_cita": True})
 
 
 @app.route("/api/validar-referido")
@@ -2022,7 +2140,7 @@ footer{background:var(--p-dark);color:#d7e8f5;padding:38px 0;margin-top:46px;bor
 .video-wrap iframe,.video-wrap video{position:absolute;top:0;left:0;width:100%;height:100%;border:0}
 
 .chat-fab{position:fixed;right:20px;bottom:68px;z-index:50;background:linear-gradient(135deg,var(--p2),var(--p));color:#fff;border:0;border-radius:999px;padding:12px 18px;font-weight:800;font-size:.9rem;cursor:pointer;box-shadow:0 8px 24px rgba(7,45,84,.32);display:flex;align-items:center;gap:8px}
-.chat-box{position:fixed;right:20px;bottom:124px;width:365px;max-width:calc(100vw - 32px);height:480px;max-height:calc(100vh - 150px);background:#fff;border:1px solid var(--line);border-radius:18px;box-shadow:0 14px 40px rgba(7,45,84,.25);display:none;flex-direction:column;overflow:hidden;z-index:50}
+.chat-box{position:fixed;right:20px;bottom:124px;width:375px;max-width:calc(100vw - 32px);height:500px;max-height:calc(100vh - 150px);background:#fff;border:1px solid var(--line);border-radius:18px;box-shadow:0 14px 40px rgba(7,45,84,.25);display:none;flex-direction:column;overflow:hidden;z-index:50}
 .chat-box.open{display:flex}
 .chat-head{background:linear-gradient(135deg,var(--p2),var(--p));color:#fff;padding:12px 14px;display:flex;align-items:center;justify-content:space-between}
 .chat-head strong{font-size:1rem;display:block}.chat-head small{opacity:.9;font-size:.78rem}
@@ -2031,8 +2149,9 @@ footer{background:var(--p-dark);color:#d7e8f5;padding:38px 0;margin-top:46px;bor
 .chat-asesor-bar span{font-size:.76rem;font-weight:700;color:var(--p2)}
 .call-chip{display:inline-flex;align-items:center;gap:4px;background:#fff;border:1px solid var(--p);color:var(--p2);border-radius:999px;padding:4px 9px;font-size:.75rem;font-weight:700;text-decoration:none}
 .call-chip.wa{background:#25d366;border-color:#25d366;color:#fff}
+.call-chip.cita{background:var(--warn);border-color:var(--warn);color:#fff}
 .chat-msgs{flex:1;padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;background:#f8fbfd}
-.msg{max-width:86%;padding:9px 12px;border-radius:14px;font-size:.9rem;white-space:pre-line}
+.msg{max-width:88%;padding:9px 12px;border-radius:14px;font-size:.9rem;white-space:pre-line}
 .msg.bot{background:#fff;border:1px solid var(--line);color:var(--ink);align-self:flex-start;border-bottom-left-radius:4px}
 .msg.usr{background:var(--p2);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
 .chat-quick{padding:6px 10px;display:flex;gap:6px;overflow-x:auto;background:#fff;border-top:1px solid var(--line)}
@@ -2164,7 +2283,7 @@ footer{background:var(--p-dark);color:#d7e8f5;padding:38px 0;margin-top:46px;bor
   <div class="chat-head">
     <div>
       <strong>Asistente Virtual {{ S.nombre_lab }}</strong>
-      <small>Análisis, especialidades y citas</small>
+      <small>Servicios, preparación y citas</small>
     </div>
     <button class="chat-close" id="chatClose" type="button" title="Cerrar">✕</button>
   </div>
@@ -2176,12 +2295,12 @@ footer{background:var(--p-dark);color:#d7e8f5;padding:38px 0;margin-top:46px;bor
     </div>
   </div>
   <div class="chat-msgs" id="chatMsgs">
-    <div class="msg bot">Bienvenido a <b>{{ S.nombre_lab }}</b> 🔬. Consúltame por Ginecología, Pediatría, Medicina General, análisis clínicos o nuestra sede en Villa María del Triunfo.</div>
+    <div class="msg bot">Bienvenido a <b>{{ S.nombre_lab }}</b> 🔬. Pregúntame qué servicios ofrecemos, precios, preparación o cómo agendar tu cita paso a paso.</div>
   </div>
   <div class="chat-quick">
-    <button type="button" onclick="enviarRapido('¿Qué especialidades y médicos tienen?')">🩺 Especialidades</button>
+    <button type="button" onclick="enviarRapido('¿Qué servicios ofrece?')">🧪 Servicios</button>
+    <button type="button" onclick="enviarRapido('¿Cómo agendo mi cita paso a paso?')">📅 Agendar cita</button>
     <button type="button" onclick="enviarRapido('¿Dónde queda la sede y cómo llego en Google Maps?')">📍 Sede / Maps</button>
-    <button type="button" onclick="enviarRapido('¿Cómo agendo o pido mis análisis?')">📅 Pedir cita</button>
   </div>
   <form class="chat-form" id="chatForm">
     <input type="text" id="chatInput" placeholder="Escribe tu consulta aquí..." autocomplete="off" required>
@@ -2258,6 +2377,7 @@ renderCart();
         msgs=document.getElementById('chatMsgs'),
         form=document.getElementById('chatForm'),
         inp=document.getElementById('chatInput');
+  const hist=[];
   btn.onclick=()=>{box.classList.toggle('open');if(box.classList.contains('open'))inp.focus();};
   cls.onclick=()=>box.classList.remove('open');
 
@@ -2275,24 +2395,30 @@ renderCart();
     const txt=inp.value.trim();
     if(!txt)return;
     addMsg(txt,'usr');
+    hist.push({role:'user',text:txt});
     inp.value='';
     const wait=addMsg('Consultando...','bot');
     try{
       const r=await fetch('/api/chat',{
         method:'POST',
         headers:{'Content-Type':'application/json','X-CSRF-Token':'{{ csrf_token() }}'},
-        body:JSON.stringify({mensaje:txt})
+        body:JSON.stringify({mensaje:txt,historial:hist.slice(-6)})
       });
       const data=await r.json();
-      wait.textContent=data.respuesta||'No pude procesar tu consulta.';
-      if(data.mostrar_asesor){
-        const callDiv=document.createElement('div');
-        callDiv.style.marginTop='8px';callDiv.style.display='flex';callDiv.style.gap='5px';callDiv.style.flexWrap='wrap';
-        callDiv.innerHTML=
-          '<a class="call-chip" href="tel:{{ cel_uri }}">📱 Llamar {{ cel_contacto }}</a>' +
-          '<a class="call-chip wa" target="_blank" rel="noopener" href="https://wa.me/{{ S.whatsapp }}?text=Hola%2C%20quisiera%20comunicarme%20con%20{{ S.nombre_lab|urlencode }}">💬 WhatsApp</a>';
-        wait.appendChild(callDiv);
+      const respTxt=data.respuesta||'No pude procesar tu consulta.';
+      wait.textContent=respTxt;
+      hist.push({role:'bot',text:respTxt});
+      const actDiv=document.createElement('div');
+      actDiv.style.marginTop='8px';actDiv.style.display='flex';actDiv.style.gap='5px';actDiv.style.flexWrap='wrap';
+      if(data.mostrar_cita){
+        actDiv.innerHTML+='<a class="call-chip cita" href="{{ url_for('cita_nueva') }}">📅 Pedir / Agendar cita</a>';
       }
+      if(data.mostrar_asesor){
+        actDiv.innerHTML+=
+          '<a class="call-chip" href="tel:{{ cel_uri }}">📱 {{ cel_contacto }}</a>' +
+          '<a class="call-chip wa" target="_blank" rel="noopener" href="https://wa.me/{{ S.whatsapp }}?text=Hola%2C%20quisiera%20comunicarme%20con%20{{ S.nombre_lab|urlencode }}">💬 WhatsApp</a>';
+      }
+      if(actDiv.innerHTML)wait.appendChild(actDiv);
     }catch(err){
       wait.textContent='Error de conexión. Puedes escribirnos o llamar al {{ cel_contacto }}.';
     }
