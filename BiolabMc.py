@@ -814,7 +814,7 @@ def _construir_contexto_lab(s, pruebas, combos, medicos, desc, desc_ref, cel, ya
         f"Eres el Asistente Virtual de {s['nombre_lab']} (Laboratorio Clínico y Especialidades). "
         f"Responde siempre en español con claridad, empatía y precisión.\n"
         f"Reglas clínicas y de flujo:\n"
-        f"1. Si preguntan qué servicios ofrecen, qué análisis/exámenes hay o precios, enumera claramente los servicios y precios disponibles.\n"
+        f"1. Si preguntan por costos, precios, tarifas, cuánto cuesta/sale o qué servicios ofrecen, muestra claramente los precios y servicios reales de {s['nombre_lab']}.\n"
         f"2. Si el usuario menciona síntomas, un examen o quiere agendar, orienta de forma clara (sin dar diagnósticos médicos definitivos) y guía paso a paso hasta agendar su cita en 'Pedir / Agendar' (/cita/nueva), mencionando fecha/hora, sede o domicilio, descuentos ({desc:g}% web / {desc_ref:g}% referido válido) y métodos de pago (Yape al {yape_num} con captura o pago en sede con código único).\n"
         f"3. Sede única: {dir_sede} | Horario: {s['horario_texto']} | Celular: {cel}.\n"
         f"Médicos y especialidades:\n{medicos_txt}\n"
@@ -883,47 +883,89 @@ def _llamar_groq(contexto, mensaje, historial):
     return ""
 
 
+def _llamar_deepseek(contexto, mensaje, historial):
+    ds_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not ds_key:
+        return ""
+    msgs = [{"role": "system", "content": contexto}]
+    for h in (historial or [])[-6:]:
+        role = "user" if h.get("role") == "user" else "assistant"
+        msgs.append({"role": role, "content": str(h.get("text", ""))[:300]})
+    msgs.append({"role": "user", "content": mensaje})
+    try:
+        req = urllib.request.Request(
+            "https://api.deepseek.com/chat/completions",
+            data=json.dumps({
+                "model": "deepseek-chat",
+                "messages": msgs,
+                "temperature": 0.35,
+                "max_tokens": 450,
+            }).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {ds_key}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            txt = data["choices"][0]["message"]["content"].strip()
+            if txt:
+                return txt
+    except Exception:
+        pass
+    return ""
+
+
 def _motor_local_inteligente(mensaje, s, pruebas, combos, medicos, desc, desc_ref, cel, yape_num, dir_sede):
     msg_low = re.sub(r"\s+", " ", (mensaje or "").lower().strip())
 
-    # 1. Preguntas generales sobre qué servicios ofrece el laboratorio
-    if any(re.search(pat, msg_low) for pat in (
-        r"\b(que|qué)\s+(servicios|analisis|análisis|examenes|exámenes|atienden|hacen|ofrecen|tienen)\b",
-        r"\b(servicios|analisis|análisis|examenes|exámenes)\s+(disponibles|ofrecen|tienen)\b",
-        r"\b(lista|catalogo|catálogo|precios|tarifario)\b",
+    # 1. Costos, precios, tarifas o servicios ofrecidos
+    if any(w in msg_low for w in (
+        "costo", "costos", "precio", "precios", "tarifa", "tarifas",
+        "cuanto cuesta", "cuánto cuesta", "cuanto sale", "cuánto sale",
+        "cuanto vale", "cuánto vale", "que servicios", "qué servicios",
+        "servicios ofrece", "servicios ofrecen", "servicios tienen",
+        "que examenes", "qué exámenes", "que analisis", "qué análisis",
+        "catalogo", "catálogo", "lista de servicios"
     )):
-        lineas = [f"• {p['nombre']} ({p['categoria']}): S/ {p['precio']:.2f}" for p in pruebas[:8]]
-        if combos:
-            lineas.append(f"• Perfiles / Chequeos desde S/ {min(c['precio'] for c in combos):.2f}")
-        lineas.append("• Atención en sede o a domicilio.")
+        lineas = [f"• {p['nombre']}: S/ {p['precio']:.2f}" for p in pruebas[:8]]
+        for c in combos[:3]:
+            lineas.append(f"• {c['titulo']} (Perfil): S/ {c['precio']:.2f}")
+        promo = []
+        if desc > 0:
+            promo.append(f"{desc:g}% de descuento web")
+        if desc_ref > 0:
+            promo.append(f"{desc_ref:g}% adicional por referido válido")
+        promo_txt = f"\n🎁 Beneficios al pedir: {' + '.join(promo)}." if promo else ""
         return (
-            f"En {s['nombre_lab']} ofrecemos:\n"
+            f"Costos y servicios en {s['nombre_lab']}:\n"
             + "\n".join(lineas)
-            + f"\n\n¿Te interesa algún examen o especialidad en particular? Te ayudo a ver su preparación y a agendar tu cita."
+            + promo_txt
+            + "\n\nSi deseas reservar tu atención en sede o a domicilio, haz clic en «Pedir / Agendar cita» para elegir fecha y hora."
         ), False
 
     # 2. Especialidades y médicos
     if any(w in msg_low for w in ("medico", "médico", "doctora", "doctor", "especialidad", "ginecolog", "pediatr", "medicina general")):
         lista_m = "\n".join(f"• {m['nombre']} — {m['especialidad']} ({m['horario']})" for m in medicos)
         return (
-            f"Contamos con Ginecología, Pediatría, Medicina General y Análisis Clínicos en {dir_sede}:\n"
-            f"{lista_m}\n\nSi deseas reservar con un médico o análisis, puedes ir a «Pedir / Agendar» y elegir fecha y hora."
+            f"Especialidades y médicos en {s['nombre_lab']} ({dir_sede}):\n"
+            f"{lista_m}\n\nPara reservar tu consulta o análisis, entra a «Pedir / Agendar cita» y selecciona fecha y turno."
         ), False
 
     # 3. Cómo llegar al agendamiento / cita paso a paso
     if any(w in msg_low for w in ("cita", "agendar", "reservar", "pedir", "turno", "como me atiendo", "cómo me atiendo", "paso a paso")):
         return (
-            f"Para agendar tu cita en {s['nombre_lab']} sigue estos pasos:\n"
-            f"1. Entra a «Pedir / Agendar» (o agrega tus servicios al carrito).\n"
-            f"2. Elige sede ({dir_sede}) o a domicilio, selecciona fecha, hora y médico/análisis.\n"
-            f"3. Aplica tu {desc:g}% de descuento web (y {desc_ref:g}% por referido si tienes DNI de un paciente atendido).\n"
-            f"4. Al finalizar elige pagar con Yape (al {yape_num} subiendo captura) o pagar en sede (recibirás un código único)."
+            f"Pasos para agendar tu cita en {s['nombre_lab']}:\n"
+            f"1. Pulsa «Pedir / Agendar cita» (o agrega servicios al carrito).\n"
+            f"2. Elige atención en sede ({dir_sede}) o a domicilio, fecha, hora y médico/análisis.\n"
+            f"3. Aplica tu descuento web ({desc:g}%) o de referido ({desc_ref:g}% con DNI de paciente atendido).\n"
+            f"4. Al finalizar elige pagar con Yape (al {yape_num} con captura) o pagar en sede (recibirás un código único)."
         ), False
 
     # 4. Pagos, Yape o código en sede
     if any(w in msg_low for w in ("pago", "pagar", "codigo", "código", "sede", "captura", "yape", "celular", "numero", "número", "asesor", "whatsapp", "wsp", "contacto")):
         return (
-            f"📱 Contacto {s['nombre_lab']}: {cel}\n"
+            f"📱 Celular de contacto {s['nombre_lab']}: {cel}\n"
             f"Al finalizar tu pedido puedes elegir:\n"
             f"• Pagar con Yape al {yape_num} y subir tu captura para validación.\n"
             f"• Pagar en sede en {dir_sede}, donde recibirás un código único para verificar y pagar el monto.\n"
@@ -933,7 +975,7 @@ def _motor_local_inteligente(mensaje, s, pruebas, combos, medicos, desc, desc_re
     # 5. Referidos y descuentos
     if any(w in msg_low for w in ("referido", "referir", "recomendo", "recomendó", "descuento", "promo", "promocion", "promoción")):
         return (
-            f"🎁 Al pedir tu cita puedes ingresar el DNI de un paciente ya atendido para obtener {desc_ref:g}% de descuento por referido, sumado al {desc:g}% de descuento web."
+            f"🎁 Al pedir tu cita puedes ingresar el DNI de un paciente atendido para obtener {desc_ref:g}% de descuento por referido, además de tu {desc:g}% de descuento web."
         ), False
 
     # 6. Ubicación y horarios
@@ -941,20 +983,21 @@ def _motor_local_inteligente(mensaje, s, pruebas, combos, medicos, desc, desc_re
         return (
             f"📍 Sede única: {dir_sede}\n"
             f"🕒 Horario: {s['horario_texto']}\n"
-            f"Puedes abrir el enlace de Google Maps desde la web o agendar directamente tu turno."
+            f"Puedes ver la ubicación en Google Maps o agendar tu cita directamente desde la web."
         ), False
 
     # 7. Resultados PDF y contraseña
     if any(w in msg_low for w in ("clave", "contraseña", "password", "cuenta", "resultados", "pdf", "descargar", "informe")):
         return (
-            "Para descargar tus resultados en PDF entra a «Resultados» con tu DNI y la contraseña generada o asignada a tu cuenta."
+            "Para descargar tus informes PDF entra a «Resultados» con tu DNI y la contraseña generada o asignada a tu cuenta."
         ), False
 
     # 8. Búsqueda de un servicio/análisis/síntoma específico
     palabras = [w for w in re.findall(r"[a-záéíóúñ]{3,}", msg_low)
                 if w not in ("cuanto", "cuánto", "cuesta", "vale", "precio", "examen", "prueba", "analisis", "análisis",
                             "para", "quiero", "hacerme", "saber", "necesito", "ayuno", "requisitos", "ofrece", "servicio",
-                            "servicios", "tiene", "tienen", "como", "cómo", "me", "una", "uno", "los", "las", "del", "por")]
+                            "servicios", "tiene", "tienen", "como", "cómo", "me", "una", "uno", "los", "las", "del", "por",
+                            "cuales", "cuáles", "son", "costo", "costos")]
     encontradas = [p for p in pruebas if any(w in f"{p['nombre']} {p['categoria']} {p['indicaciones']}".lower() for w in palabras)]
     if encontradas:
         detalles = []
@@ -962,13 +1005,13 @@ def _motor_local_inteligente(mensaje, s, pruebas, combos, medicos, desc, desc_re
             prep = p["preparacion"] or p["indicaciones"] or "Consultar preparación"
             detalles.append(f"• {p['nombre']}: S/ {p['precio']:.2f} ({prep})")
         return (
-            "Encontré estas opciones para tu consulta:\n"
+            f"En {s['nombre_lab']} contamos con estas opciones:\n"
             + "\n".join(detalles)
-            + "\n\n¿Deseas agendarlo? Entra a «Pedir / Agendar» para elegir fecha, hora y método de pago."
+            + "\n\n¿Deseas reservarlo? Entra a «Pedir / Agendar cita» para elegir fecha, hora y método de pago."
         ), False
 
     return (
-        f"Puedo orientarte sobre nuestros servicios en {s['nombre_lab']} (Análisis Clínicos, Ginecología, Pediatría y Medicina General), precios, preparación, ubicación en {dir_sede} o cómo agendar tu cita. ¿Qué necesitas consultar?",
+        f"Puedo indicarte los costos y servicios de {s['nombre_lab']} (Análisis Clínicos, Ginecología, Pediatría y Medicina General), preparación, ubicación en {dir_sede} o cómo agendar tu cita. ¿Qué examen o consulta buscas?",
         False
     )
 
@@ -989,13 +1032,10 @@ def responder_chat_ia(mensaje, historial=None):
 
     contexto = _construir_contexto_lab(s, pruebas, combos, medicos, desc, desc_ref, cel, yape_num, dir_sede)
 
-    txt_gemini = _llamar_gemini(contexto, mensaje, historial)
-    if txt_gemini:
-        return txt_gemini, mostrar_asesor
-
-    txt_groq = _llamar_groq(contexto, mensaje, historial)
-    if txt_groq:
-        return txt_groq, mostrar_asesor
+    for motor_fn in (_llamar_gemini, _llamar_groq, _llamar_deepseek):
+        txt = motor_fn(contexto, mensaje, historial)
+        if txt:
+            return txt, mostrar_asesor
 
     return _motor_local_inteligente(mensaje, s, pruebas, combos, medicos, desc, desc_ref, cel, yape_num, dir_sede)
 
@@ -2283,7 +2323,7 @@ footer{background:var(--p-dark);color:#d7e8f5;padding:38px 0;margin-top:46px;bor
   <div class="chat-head">
     <div>
       <strong>Asistente Virtual {{ S.nombre_lab }}</strong>
-      <small>Servicios, preparación y citas</small>
+      <small>Costos, preparación y citas</small>
     </div>
     <button class="chat-close" id="chatClose" type="button" title="Cerrar">✕</button>
   </div>
@@ -2295,10 +2335,10 @@ footer{background:var(--p-dark);color:#d7e8f5;padding:38px 0;margin-top:46px;bor
     </div>
   </div>
   <div class="chat-msgs" id="chatMsgs">
-    <div class="msg bot">Bienvenido a <b>{{ S.nombre_lab }}</b> 🔬. Pregúntame qué servicios ofrecemos, precios, preparación o cómo agendar tu cita paso a paso.</div>
+    <div class="msg bot">Bienvenido a <b>{{ S.nombre_lab }}</b> 🔬. Pregúntame por costos, análisis, especialidades, preparación o cómo agendar tu cita paso a paso.</div>
   </div>
   <div class="chat-quick">
-    <button type="button" onclick="enviarRapido('¿Qué servicios ofrece?')">🧪 Servicios</button>
+    <button type="button" onclick="enviarRapido('¿Cuáles son los costos?')">💰 Costos</button>
     <button type="button" onclick="enviarRapido('¿Cómo agendo mi cita paso a paso?')">📅 Agendar cita</button>
     <button type="button" onclick="enviarRapido('¿Dónde queda la sede y cómo llego en Google Maps?')">📍 Sede / Maps</button>
   </div>
